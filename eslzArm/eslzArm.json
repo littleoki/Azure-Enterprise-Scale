@@ -603,6 +603,80 @@
             "type": "array",
             "defaultValue": []
         },
+        "firewallType": {
+            "type": "string",
+            "allowedValues": [
+                "AzureFirewall",
+                "FortiGate"
+            ],
+            "defaultValue": "AzureFirewall",
+            "metadata": {
+                "description": "Firewall used in the hub & spoke (vhub) topology when enableAzFw/enableAzFwSecondary is 'Yes'. FortiGate deploys a Fortinet FortiGate NGFW (Marketplace, Pay-as-you-go) instead of Azure Firewall."
+            }
+        },
+        "fortiGateDeploymentMode": {
+            "type": "string",
+            "allowedValues": [
+                "Single",
+                "ActivePassive"
+            ],
+            "defaultValue": "ActivePassive",
+            "metadata": {
+                "description": "Single FortiGate VM or Active/Passive FGCP cluster with external and internal Standard Load Balancer."
+            }
+        },
+        "fortiGateImagePlan": {
+            "type": "string",
+            "allowedValues": [
+                "fortinet_fg-vm_payg_80_g2",
+                "fortinet_fg-vm_payg_76_g2",
+                "fortinet_fg-vm_payg_76",
+                "fortinet_fg-vm_payg_74_g2",
+                "fortinet_fg-vm_payg_74",
+                "fortinet_fg-vm_payg_72"
+            ],
+            "defaultValue": "fortinet_fg-vm_payg_74_g2",
+            "metadata": {
+                "description": "Marketplace plan of the offer fortinet/fortinet_fortigate-vm (Pay-as-you-go)."
+            }
+        },
+        "fortiGateImageVersion": {
+            "type": "string",
+            "defaultValue": "latest"
+        },
+        "fortiGateVmSize": {
+            "type": "string",
+            "defaultValue": "Standard_DS3_v2"
+        },
+        "fortiGateAdminUsername": {
+            "type": "string",
+            "defaultValue": "fgtadmin"
+        },
+        "fortiGateAdminPassword": {
+            "type": "securestring",
+            "defaultValue": ""
+        },
+        "fortiGateMgmtSourceAddressPrefix": {
+            "type": "string",
+            "defaultValue": "VirtualNetwork",
+            "metadata": {
+                "description": "Source CIDR or service tag allowed to manage the FortiGate (HTTPS/SSH)."
+            }
+        },
+        "subnetMaskForFgt": {
+            "type": "string",
+            "defaultValue": "",
+            "metadata": {
+                "description": "Address range (/20 - /26) inside the primary hub reserved for the FortiGate subnets (external, internal, hasync, hamgmt)."
+            }
+        },
+        "subnetMaskForFgtSecondary": {
+            "type": "string",
+            "defaultValue": "",
+            "metadata": {
+                "description": "Address range (/20 - /26) inside the secondary hub reserved for the FortiGate subnets."
+            }
+        },
         "subnetMaskForAzFw": {
             "type": "string",
             "defaultValue": ""
@@ -1798,6 +1872,8 @@
                 "azFwPolicyName": "[if(and(contains(parameters('customResourceNames'), 'azFwPolicyName'), not(empty(parameters('customResourceNames').azFwPolicyName))), parameters('customResourceNames').azFwPolicyName, concat('afwp-', parameters('enterpriseScaleCompanyPrefix'), '-prod-', parameters('connectivityLocation')))]",
                 "azFwName": "[if(and(contains(parameters('customResourceNames'), 'azFwName'), not(empty(parameters('customResourceNames').azFwName))), parameters('customResourceNames').azFwName, concat('afw-', parameters('enterpriseScaleCompanyPrefix'), '-prod-', parameters('connectivityLocation')))]",
                 "azFwNameSecondary": "[if(and(contains(parameters('customResourceNames'), 'azFwNameSecondary'), not(empty(parameters('customResourceNames').azFwNameSecondary))), parameters('customResourceNames').azFwNameSecondary, concat('afw-', parameters('enterpriseScaleCompanyPrefix'), '-prod-', parameters('connectivityLocationSecondary')))]",
+                "fortiGateName": "[if(and(contains(parameters('customResourceNames'), 'fortiGateName'), not(empty(parameters('customResourceNames').fortiGateName))), parameters('customResourceNames').fortiGateName, concat('fgt-', parameters('enterpriseScaleCompanyPrefix'), '-prod-', parameters('connectivityLocation')))]",
+                "fortiGateNameSecondary": "[if(and(contains(parameters('customResourceNames'), 'fortiGateNameSecondary'), not(empty(parameters('customResourceNames').fortiGateNameSecondary))), parameters('customResourceNames').fortiGateNameSecondary, concat('fgt-', parameters('enterpriseScaleCompanyPrefix'), '-prod-', parameters('connectivityLocationSecondary')))]",
                 "azErGwIpName": "[if(and(contains(parameters('customResourceNames'), 'azErGwIpName'), not(empty(parameters('customResourceNames').azErGwIpName))), parameters('customResourceNames').azErGwIpName, concat('pip-ergw-', parameters('enterpriseScaleCompanyPrefix'), '-prod-', parameters('connectivityLocation')))]",
                 "vnetHubName": "[if(and(contains(parameters('customResourceNames'), 'vnetHubName'), not(empty(parameters('customResourceNames').vnetHubName))), parameters('customResourceNames').vnetHubName, concat('vnet-hub-', parameters('enterpriseScaleCompanyPrefix'), '-prod-', parameters('connectivityLocation')))]",
                 "vnetHubNameSecondary": "[if(and(contains(parameters('customResourceNames'), 'vnetHubNameSecondary'), not(empty(parameters('customResourceNames').vnetHubNameSecondary))), parameters('customResourceNames').vnetHubNameSecondary, concat('vnet-hub-', parameters('enterpriseScaleCompanyPrefix'), '-prod-', parameters('connectivityLocationSecondary')))]",
@@ -1830,6 +1906,11 @@
         }
     },
     "variables": {
+        // FortiGate NGFW (PAYG) replaces Azure Firewall in the hub & spoke topology when firewallType is 'FortiGate'
+        "fortiGate": {
+            "deployPrimary": "[and(equals(parameters('enableHub'), 'vhub'), equals(parameters('enableAzFw'), 'Yes'), equals(parameters('firewallType'), 'FortiGate'))]",
+            "deploySecondary": "[and(equals(parameters('enableSecondaryRegion'), 'Yes'), equals(parameters('enableHubSecondary'), 'vhub'), equals(parameters('enableAzFwSecondary'), 'Yes'), equals(parameters('firewallType'), 'FortiGate'))]"
+        },
         // Declaring the prescriptive management group structure that will be used in the scope construction
         "mgmtGroups": {
             "eslzRoot": "[parameters('enterpriseScaleCompanyPrefix')]",
@@ -1899,6 +1980,7 @@
             "avnmConnectivityHub": "[uri(deployment().properties.templateLink.uri, 'subscriptionTemplates/avnmConfiguration.json')]",
             "avnmPolicy": "[uri(deployment().properties.templateLink.uri, 'subscriptionTemplates/avnmPolicy.json')]",
             "vnetConnectivityHub": "[uri(deployment().properties.templateLink.uri, 'subscriptionTemplates/hubspoke-connectivity.json')]",
+            "fortiGate": "[uri(deployment().properties.templateLink.uri, 'resourceGroupTemplates/fortiGate.json')]",
             "vwanConnectivityHub": "[uri(deployment().properties.templateLink.uri, 'subscriptionTemplates/vwan-connectivity.json')]",
             "nvaConnectivityHub": "[uri(deployment().properties.templateLink.uri, 'subscriptionTemplates/nvahubspoke-connectivity.json')]",
             "bastion": "[uri(deployment().properties.templateLink.uri, 'subscriptionTemplates/bastion.json')]",
@@ -2044,6 +2126,8 @@
             "vnetConnectivityHubDeploymentName": "[take(concat('alz-HubSpoke', variables('deploymentSuffix')), 64)]",
             "vwanConnectivityHubDeploymentName": "[take(concat('alz-VWanHub', variables('deploymentSuffix')), 64)]",
             "vnetConnectivityHub2DeploymentName": "[take(concat('alz-HubSpoke2', variables('deploymentSuffix')), 64)]",
+            "fortiGatePriDeploymentName": "[take(concat('alz-FortiGatePri', variables('deploymentSuffix')), 64)]",
+            "fortiGateSecDeploymentName": "[take(concat('alz-FortiGateSec', variables('deploymentSuffix')), 64)]",
             "vnetConnectivityRouteTableDeploymentName": "[take(concat('alz-HubRoute', variables('deploymentSuffix')), 64)]",
             "vnetConnectivityRouteTable2DeploymentName": "[take(concat('alz-HubRoute2', variables('deploymentSuffix')), 64)]",
             "nvaConnectivityHubDeploymentName": "[take(concat('alz-NVAHub', variables('deploymentSuffix')), 64)]",
@@ -5267,7 +5351,7 @@
                         "value": "[parameters('enableHub')]"
                     },
                     "enableAzFw": {
-                        "value": "[parameters('enableAzFw')]"
+                        "value": "[if(variables('fortiGate').deployPrimary, 'No', parameters('enableAzFw'))]"
                     },
                     "addressPrefix": {
                         "value": "[parameters('addressPrefix')]"
@@ -5288,10 +5372,10 @@
                         "value": "[parameters('connectivitySubscriptionId')]"
                     },
                     "subnetMaskForAzFw": {
-                        "value": "[parameters('subnetMaskForAzFw')]"
+                        "value": "[if(variables('fortiGate').deployPrimary, '', parameters('subnetMaskForAzFw'))]"
                     },
                     "subnetMaskForAzFwMgmt": {
-                        "value": "[parameters('subnetMaskForAzFwMgmt')]"
+                        "value": "[if(variables('fortiGate').deployPrimary, '', parameters('subnetMaskForAzFwMgmt'))]"
                     },
                     "subnetMaskForGw": {
                         "value": "[parameters('subnetMaskForGw')]"
@@ -5303,7 +5387,7 @@
                         "value": "[parameters('firewallZones')]"
                     },
                     "enableAzFwDnsProxy": {
-                        "value": "[parameters('enableAzFwDnsProxy')]"
+                        "value": "[if(variables('fortiGate').deployPrimary, 'No', parameters('enableAzFwDnsProxy'))]"
                     },
                     "enableVpnActiveActive": {
                         "value": "[parameters('enableVpnActiveActive')]"
@@ -6476,7 +6560,7 @@
                         "value": "[parameters('enableHubSecondary')]"
                     },
                     "enableAzFw": {
-                        "value": "[parameters('enableAzFwSecondary')]"
+                        "value": "[if(variables('fortiGate').deploySecondary, 'No', parameters('enableAzFwSecondary'))]"
                     },
                     "addressPrefix": {
                         "value": "[parameters('addressPrefixSecondary')]"
@@ -6497,10 +6581,10 @@
                         "value": "[parameters('connectivitySubscriptionId')]"
                     },
                     "subnetMaskForAzFw": {
-                        "value": "[parameters('subnetMaskForAzFwSecondary')]"
+                        "value": "[if(variables('fortiGate').deploySecondary, '', parameters('subnetMaskForAzFwSecondary'))]"
                     },
                     "subnetMaskForAzFwMgmt": {
-                        "value": "[parameters('subnetMaskForAzFwMgmtSecondary')]"
+                        "value": "[if(variables('fortiGate').deploySecondary, '', parameters('subnetMaskForAzFwMgmtSecondary'))]"
                     },
                     "subnetMaskForGw": {
                         "value": "[parameters('subnetMaskForGwSecondary')]"
@@ -6512,7 +6596,7 @@
                         "value": "[parameters('firewallZonesSecondary')]"
                     },
                     "enableAzFwDnsProxy": {
-                        "value": "[parameters('enableAzFwDnsProxySecondary')]"
+                        "value": "[if(variables('fortiGate').deploySecondary, 'No', parameters('enableAzFwDnsProxySecondary'))]"
                     },
                     "enableVpnActiveActive": {
                         "value": "[parameters('enableVpnActiveActiveSecondary')]"
@@ -6812,7 +6896,7 @@
         },
         {
             // Creating route table from first region to second region
-            "condition": "[and(not(empty(parameters('connectivitySubscriptionId'))), equals(parameters('enableHub'), 'vhub'), equals(parameters('enableAzFw'), 'Yes'), equals(parameters('enableAzFwSecondary'), 'Yes'))]",
+            "condition": "[and(not(empty(parameters('connectivitySubscriptionId'))), equals(parameters('enableHub'), 'vhub'), equals(parameters('enableAzFw'), 'Yes'), equals(parameters('enableAzFwSecondary'), 'Yes'), not(equals(parameters('firewallType'), 'FortiGate')))]",
             "type": "Microsoft.Resources/deployments",
             "apiVersion": "2024-11-01",
             "name": "[variables('deploymentNames').vnetConnectivityRouteTableDeploymentName]",
@@ -6862,7 +6946,7 @@
         },
         {
             // Creating route table from second region to first region
-            "condition": "[and(not(empty(parameters('connectivitySubscriptionId'))), equals(parameters('enableHub'), 'vhub'), equals(parameters('enableAzFw'), 'Yes'), equals(parameters('enableAzFwSecondary'), 'Yes'))]",
+            "condition": "[and(not(empty(parameters('connectivitySubscriptionId'))), equals(parameters('enableHub'), 'vhub'), equals(parameters('enableAzFw'), 'Yes'), equals(parameters('enableAzFwSecondary'), 'Yes'), not(equals(parameters('firewallType'), 'FortiGate')))]",
             "type": "Microsoft.Resources/deployments",
             "apiVersion": "2024-11-01",
             "name": "[variables('deploymentNames').vnetConnectivityRouteTable2DeploymentName]",
@@ -6906,6 +6990,144 @@
                     },
                     "routeTableName": {
                         "value": "[parameters('resourceNames').routeTableNameSecondary]"
+                    }
+                }
+            }
+        },
+        {
+            // Deploying the FortiGate NGFW (PAYG) into the primary hub (hub and spoke) instead of Azure Firewall
+            "condition": "[and(variables('fortiGate').deployPrimary, not(empty(variables('singleVsDedicatedConnectivitySub'))))]",
+            "type": "Microsoft.Resources/deployments",
+            "apiVersion": "2024-11-01",
+            "name": "[variables('deploymentNames').fortiGatePriDeploymentName]",
+            "subscriptionId": "[variables('singleVsDedicatedConnectivitySub')]",
+            "resourceGroup": "[parameters('resourceNames').connectivityRg]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', variables('deploymentNames').vnetConnectivityHubDeploymentName)]",
+                "[resourceId('Microsoft.Resources/deployments', variables('esLitedeploymentNames').vnetConnectivityHubLiteDeploymentName)]",
+                "[resourceId('Microsoft.Resources/deployments', variables('deploymentNames').bastionPriDeploymentName)]",
+                "[resourceId('Microsoft.Resources/deployments', variables('deploymentNames').privateDnsResolverPriDeploymentName)]",
+                "[resourceId('Microsoft.Resources/deployments', variables('deploymentNames').hubPeeringDeploymentName)]",
+                "[resourceId('Microsoft.Resources/deployments', variables('esLitedeploymentNames').hubPeeringDeploymentName)]",
+                "[resourceId('Microsoft.Resources/deployments', variables('deploymentNames').identityPeeringDeploymentName)]"
+            ],
+            "properties": {
+                "mode": "Incremental",
+                "templateLink": {
+                    "contentVersion": "1.0.0.0",
+                    "uri": "[variables('deploymentUris').fortiGate]"
+                },
+                "parameters": {
+                    "location": {
+                        "value": "[parameters('connectivityLocation')]"
+                    },
+                    "fortiGateName": {
+                        "value": "[parameters('resourceNames').fortiGateName]"
+                    },
+                    "deploymentMode": {
+                        "value": "[parameters('fortiGateDeploymentMode')]"
+                    },
+                    "adminUsername": {
+                        "value": "[parameters('fortiGateAdminUsername')]"
+                    },
+                    "adminPassword": {
+                        "value": "[parameters('fortiGateAdminPassword')]"
+                    },
+                    "imagePlan": {
+                        "value": "[parameters('fortiGateImagePlan')]"
+                    },
+                    "imageVersion": {
+                        "value": "[parameters('fortiGateImageVersion')]"
+                    },
+                    "vmSize": {
+                        "value": "[parameters('fortiGateVmSize')]"
+                    },
+                    "availabilityZones": {
+                        "value": "[parameters('firewallZones')]"
+                    },
+                    "vnetName": {
+                        "value": "[parameters('resourceNames').vnetHubName]"
+                    },
+                    "fortiGateAddressPrefix": {
+                        "value": "[parameters('subnetMaskForFgt')]"
+                    },
+                    "mgmtSourceAddressPrefix": {
+                        "value": "[parameters('fortiGateMgmtSourceAddressPrefix')]"
+                    },
+                    "remoteHubAddressPrefix": {
+                        "value": "[if(variables('fortiGate').deploySecondary, parameters('addressPrefixSecondary'), '')]"
+                    },
+                    "remoteFortiGateAddressPrefix": {
+                        "value": "[if(variables('fortiGate').deploySecondary, parameters('subnetMaskForFgtSecondary'), '')]"
+                    }
+                }
+            }
+        },
+        {
+            // Deploying the FortiGate NGFW (PAYG) into the secondary hub (hub and spoke) instead of Azure Firewall
+            "condition": "[and(variables('fortiGate').deploySecondary, not(empty(variables('singleVsDedicatedConnectivitySub'))))]",
+            "type": "Microsoft.Resources/deployments",
+            "apiVersion": "2024-11-01",
+            "name": "[variables('deploymentNames').fortiGateSecDeploymentName]",
+            "subscriptionId": "[variables('singleVsDedicatedConnectivitySub')]",
+            "resourceGroup": "[parameters('resourceNames').connectivityRgSecondary]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', variables('deploymentNames').vnetConnectivityHub2DeploymentName)]",
+                "[resourceId('Microsoft.Resources/deployments', variables('esLitedeploymentNames').vnetConnectivityHubLite2DeploymentName)]",
+                "[resourceId('Microsoft.Resources/deployments', variables('deploymentNames').bastionSecDeploymentName)]",
+                "[resourceId('Microsoft.Resources/deployments', variables('deploymentNames').privateDnsResolverSecDeploymentName)]",
+                "[resourceId('Microsoft.Resources/deployments', variables('deploymentNames').hubPeeringDeploymentName)]",
+                "[resourceId('Microsoft.Resources/deployments', variables('esLitedeploymentNames').hubPeeringDeploymentName)]",
+                "[resourceId('Microsoft.Resources/deployments', variables('deploymentNames').identityPeering2DeploymentName)]"
+            ],
+            "properties": {
+                "mode": "Incremental",
+                "templateLink": {
+                    "contentVersion": "1.0.0.0",
+                    "uri": "[variables('deploymentUris').fortiGate]"
+                },
+                "parameters": {
+                    "location": {
+                        "value": "[parameters('connectivityLocationSecondary')]"
+                    },
+                    "fortiGateName": {
+                        "value": "[parameters('resourceNames').fortiGateNameSecondary]"
+                    },
+                    "deploymentMode": {
+                        "value": "[parameters('fortiGateDeploymentMode')]"
+                    },
+                    "adminUsername": {
+                        "value": "[parameters('fortiGateAdminUsername')]"
+                    },
+                    "adminPassword": {
+                        "value": "[parameters('fortiGateAdminPassword')]"
+                    },
+                    "imagePlan": {
+                        "value": "[parameters('fortiGateImagePlan')]"
+                    },
+                    "imageVersion": {
+                        "value": "[parameters('fortiGateImageVersion')]"
+                    },
+                    "vmSize": {
+                        "value": "[parameters('fortiGateVmSize')]"
+                    },
+                    "availabilityZones": {
+                        "value": "[parameters('firewallZonesSecondary')]"
+                    },
+                    "vnetName": {
+                        "value": "[parameters('resourceNames').vnetHubNameSecondary]"
+                    },
+                    "fortiGateAddressPrefix": {
+                        "value": "[parameters('subnetMaskForFgtSecondary')]"
+                    },
+                    "mgmtSourceAddressPrefix": {
+                        "value": "[parameters('fortiGateMgmtSourceAddressPrefix')]"
+                    },
+                    "remoteHubAddressPrefix": {
+                        "value": "[if(variables('fortiGate').deployPrimary, parameters('addressPrefix'), '')]"
+                    },
+                    "remoteFortiGateAddressPrefix": {
+                        "value": "[if(variables('fortiGate').deployPrimary, parameters('subnetMaskForFgt'), '')]"
                     }
                 }
             }
@@ -8593,7 +8815,7 @@
                         "value": "[variables('platformResourceIds').vNetHubResourceId]"
                     },
                     "azureFirewallResourceId": {
-                        "value": "[if(equals(parameters('enableAzFwDnsProxy'), 'Yes'), variables('platformResourceIds').azFirewallResourceId, '')]"
+                        "value": "[if(and(equals(parameters('enableAzFwDnsProxy'), 'Yes'), not(variables('fortiGate').deployPrimary)), variables('platformResourceIds').azFirewallResourceId, '')]"
                     }
                 }
             }
@@ -8640,7 +8862,7 @@
                         "value": "[variables('platformResourceIds').vNetHubResourceIdSecondary]"
                     },
                     "azureFirewallResourceId": {
-                        "value": "[if(equals(parameters('enableAzFwDnsProxySecondary'), 'Yes'), variables('platformResourceIds').azFirewallResourceIdSecondary, '')]"
+                        "value": "[if(and(equals(parameters('enableAzFwDnsProxySecondary'), 'Yes'), not(variables('fortiGate').deploySecondary)), variables('platformResourceIds').azFirewallResourceIdSecondary, '')]"
                     }
                 }
             }
@@ -8687,7 +8909,7 @@
                         "value": "[variables('platformResourceIds').vWanHubResourceId]"
                     },
                     "azureFirewallResourceId": {
-                        "value": "[if(equals(parameters('enableAzFwDnsProxy'), 'Yes'), variables('platformResourceIds').azFirewallResourceId, '')]"
+                        "value": "[if(and(equals(parameters('enableAzFwDnsProxy'), 'Yes'), not(variables('fortiGate').deployPrimary)), variables('platformResourceIds').azFirewallResourceId, '')]"
                     }
                 }
             }
@@ -8897,7 +9119,7 @@
                         "value": "[variables('platformResourceIds').vNetHubResourceId]"
                     },
                     "azureFirewallResourceId": {
-                        "value": "[if(equals(parameters('enableAzFwDnsProxy'), 'Yes'), variables('platformResourceIds').azFirewallResourceId, '')]"
+                        "value": "[if(and(equals(parameters('enableAzFwDnsProxy'), 'Yes'), not(variables('fortiGate').deployPrimary)), variables('platformResourceIds').azFirewallResourceId, '')]"
                     }
                 }
             }
@@ -8954,7 +9176,7 @@
                         "value": "[variables('platformResourceIds').vWanHubResourceId]"
                     },
                     "azureFirewallResourceId": {
-                        "value": "[if(equals(parameters('enableAzFwDnsProxy'), 'Yes'), variables('platformResourceIds').azFirewallResourceId, '')]"
+                        "value": "[if(and(equals(parameters('enableAzFwDnsProxy'), 'Yes'), not(variables('fortiGate').deployPrimary)), variables('platformResourceIds').azFirewallResourceId, '')]"
                     }
                 }
             }
@@ -9389,7 +9611,7 @@
                         "value": "[parameters('enableHub')]"
                     },
                     "enableAzFw": {
-                        "value": "[parameters('enableAzFw')]"
+                        "value": "[if(variables('fortiGate').deployPrimary, 'No', parameters('enableAzFw'))]"
                     },
                     "addressPrefix": {
                         "value": "[parameters('addressPrefix')]"
@@ -9410,10 +9632,10 @@
                         "value": "[parameters('singlePlatformSubscriptionId')]"
                     },
                     "subnetMaskForAzFw": {
-                        "value": "[parameters('subnetMaskForAzFw')]"
+                        "value": "[if(variables('fortiGate').deployPrimary, '', parameters('subnetMaskForAzFw'))]"
                     },
                     "subnetMaskForAzFwMgmt": {
-                        "value": "[parameters('subnetMaskForAzFwMgmt')]"
+                        "value": "[if(variables('fortiGate').deployPrimary, '', parameters('subnetMaskForAzFwMgmt'))]"
                     },
                     "subnetMaskForGw": {
                         "value": "[parameters('subnetMaskForGw')]"
@@ -9425,7 +9647,7 @@
                         "value": "[parameters('firewallZones')]"
                     },
                     "enableAzFwDnsProxy": {
-                        "value": "[parameters('enableAzFwDnsProxy')]"
+                        "value": "[if(variables('fortiGate').deployPrimary, 'No', parameters('enableAzFwDnsProxy'))]"
                     },
                     "enableVpnActiveActive": {
                         "value": "[parameters('enableVpnActiveActive')]"
@@ -9694,7 +9916,7 @@
                         "value": "[parameters('enableHubSecondary')]"
                     },
                     "enableAzFw": {
-                        "value": "[parameters('enableAzFwSecondary')]"
+                        "value": "[if(variables('fortiGate').deploySecondary, 'No', parameters('enableAzFwSecondary'))]"
                     },
                     "addressPrefix": {
                         "value": "[parameters('addressPrefixSecondary')]"
@@ -9715,10 +9937,10 @@
                         "value": "[parameters('singlePlatformSubscriptionId')]"
                     },
                     "subnetMaskForAzFw": {
-                        "value": "[parameters('subnetMaskForAzFwSecondary')]"
+                        "value": "[if(variables('fortiGate').deploySecondary, '', parameters('subnetMaskForAzFwSecondary'))]"
                     },
                     "subnetMaskForAzFwMgmt": {
-                        "value": "[parameters('subnetMaskForAzFwMgmtSecondary')]"
+                        "value": "[if(variables('fortiGate').deploySecondary, '', parameters('subnetMaskForAzFwMgmtSecondary'))]"
                     },
                     "subnetMaskForGw": {
                         "value": "[parameters('subnetMaskForGwSecondary')]"
@@ -9730,7 +9952,7 @@
                         "value": "[parameters('firewallZonesSecondary')]"
                     },
                     "enableAzFwDnsProxy": {
-                        "value": "[parameters('enableAzFwDnsProxySecondary')]"
+                        "value": "[if(variables('fortiGate').deploySecondary, 'No', parameters('enableAzFwDnsProxySecondary'))]"
                     },
                     "enableVpnActiveActive": {
                         "value": "[parameters('enableVpnActiveActiveSecondary')]"
@@ -9897,7 +10119,7 @@
         */
         {
             // Creating routing from first region to second region
-            "condition": "[and(not(empty(parameters('singlePlatformSubscriptionId'))), equals(parameters('enableHub'), 'vhub'), equals(parameters('enableAzFw'), 'Yes'), equals(parameters('enableAzFwSecondary'), 'Yes'))]",
+            "condition": "[and(not(empty(parameters('singlePlatformSubscriptionId'))), equals(parameters('enableHub'), 'vhub'), equals(parameters('enableAzFw'), 'Yes'), equals(parameters('enableAzFwSecondary'), 'Yes'), not(equals(parameters('firewallType'), 'FortiGate')))]",
             "type": "Microsoft.Resources/deployments",
             "apiVersion": "2024-11-01",
             "name": "[variables('esLitedeploymentNames').vnetConnectivityRouteTableDeploymentName]",
@@ -9947,7 +10169,7 @@
         */
         {
             // Creating routing from second region to first region
-            "condition": "[and(not(empty(parameters('singlePlatformSubscriptionId'))), equals(parameters('enableHub'), 'vhub'), equals(parameters('enableAzFw'), 'Yes'), equals(parameters('enableAzFwSecondary'), 'Yes'))]",
+            "condition": "[and(not(empty(parameters('singlePlatformSubscriptionId'))), equals(parameters('enableHub'), 'vhub'), equals(parameters('enableAzFw'), 'Yes'), equals(parameters('enableAzFwSecondary'), 'Yes'), not(equals(parameters('firewallType'), 'FortiGate')))]",
             "type": "Microsoft.Resources/deployments",
             "apiVersion": "2024-11-01",
             "name": "[variables('esLiteDeploymentNames').vnetConnectivityRouteTable2DeploymentName]",

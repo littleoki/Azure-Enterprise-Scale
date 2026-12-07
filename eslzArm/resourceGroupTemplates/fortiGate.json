@@ -1,0 +1,1073 @@
+{
+    "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+    "contentVersion": "1.0.0.0",
+    "metadata": {
+        "description": "Deploys a Fortinet FortiGate Next-Generation Firewall (Azure Marketplace, Pay-as-you-go) into an existing ALZ hub virtual network. Supports a single instance or an Active/Passive FGCP cluster behind an external and an internal Standard Load Balancer (Fortinet reference design). The internal next hop for user defined routes is always the 4th address (x.x.x.4) of the internal FortiGate subnet.",
+        "author": "Sascha Graff"
+    },
+    "parameters": {
+        "location": {
+            "type": "string",
+            "defaultValue": "[resourceGroup().location]",
+            "metadata": {
+                "description": "Azure region of the hub virtual network."
+            }
+        },
+        "fortiGateName": {
+            "type": "string",
+            "maxLength": 58,
+            "metadata": {
+                "description": "Base name for the FortiGate resources. Instances get the suffix -a and -b."
+            }
+        },
+        "deploymentMode": {
+            "type": "string",
+            "allowedValues": [
+                "Single",
+                "ActivePassive"
+            ],
+            "defaultValue": "ActivePassive",
+            "metadata": {
+                "description": "Single = one FortiGate VM (2 NICs, public IP directly on port1). ActivePassive = FGCP cluster with two VMs (4 NICs each), external and internal Standard Load Balancer."
+            }
+        },
+        "adminUsername": {
+            "type": "string",
+            "defaultValue": "fgtadmin",
+            "metadata": {
+                "description": "Administrator username of the FortiGate. 'admin' is reserved by Azure and cannot be used."
+            }
+        },
+        "adminPassword": {
+            "type": "securestring",
+            "metadata": {
+                "description": "Administrator password of the FortiGate (min. 12 characters, 3 of 4 character classes, no '\\' or '-')."
+            }
+        },
+        "imagePlan": {
+            "type": "string",
+            "allowedValues": [
+                "fortinet_fg-vm_payg_80_g2",
+                "fortinet_fg-vm_payg_76_g2",
+                "fortinet_fg-vm_payg_76",
+                "fortinet_fg-vm_payg_74_g2",
+                "fortinet_fg-vm_payg_74",
+                "fortinet_fg-vm_payg_72"
+            ],
+            "defaultValue": "fortinet_fg-vm_payg_74_g2",
+            "metadata": {
+                "description": "Marketplace plan (= image SKU) of the offer fortinet_fortigate-vm. Only Pay-as-you-go plans are offered. Suffix _g2 = Hyper-V generation 2 image."
+            }
+        },
+        "imageVersion": {
+            "type": "string",
+            "defaultValue": "latest",
+            "metadata": {
+                "description": "Image version of the selected plan, e.g. 'latest' or a fixed build such as '7.4.12'."
+            }
+        },
+        "vmSize": {
+            "type": "string",
+            "defaultValue": "Standard_DS3_v2",
+            "metadata": {
+                "description": "VM size. ActivePassive requires a size with at least 4 NICs, Single at least 2 NICs. PAYG license costs scale with the vCPU count."
+            }
+        },
+        "acceleratedNetworking": {
+            "type": "bool",
+            "defaultValue": true,
+            "metadata": {
+                "description": "Enable accelerated networking on all FortiGate NICs (VM size must support it)."
+            }
+        },
+        "availabilityZones": {
+            "type": "array",
+            "defaultValue": [],
+            "metadata": {
+                "description": "Availability zones. ActivePassive with >= 2 zones places FGT-A in the first and FGT-B in the second zone, otherwise an availability set is used."
+            }
+        },
+        "vnetName": {
+            "type": "string",
+            "metadata": {
+                "description": "Name of the existing hub virtual network in this resource group."
+            }
+        },
+        "fortiGateAddressPrefix": {
+            "type": "string",
+            "metadata": {
+                "description": "Address range inside the hub address space reserved for the FortiGate (/20 to /26). It is split into four equal subnets: external, internal, hasync, hamgmt."
+            }
+        },
+        "mgmtSourceAddressPrefix": {
+            "type": "string",
+            "defaultValue": "VirtualNetwork",
+            "metadata": {
+                "description": "Source (CIDR or service tag) allowed to reach the FortiGate management interfaces via HTTPS/SSH."
+            }
+        },
+        "remoteHubAddressPrefix": {
+            "type": "string",
+            "defaultValue": "",
+            "metadata": {
+                "description": "Optional: address space of a peered hub in another region that is secured by a FortiGate as well."
+            }
+        },
+        "remoteFortiGateAddressPrefix": {
+            "type": "string",
+            "defaultValue": "",
+            "metadata": {
+                "description": "Optional: FortiGate address range of the remote hub. Used to calculate the remote internal next hop (x.x.x.4 of the remote internal subnet)."
+            }
+        },
+        "tags": {
+            "type": "object",
+            "defaultValue": {}
+        }
+    },
+    "variables": {
+        "isHa": "[equals(parameters('deploymentMode'), 'ActivePassive')]",
+        "prefixLength": "[int(last(split(parameters('fortiGateAddressPrefix'), '/')))]",
+        "subnetLength": "[add(variables('prefixLength'), 2)]",
+        "subnetPrefix": {
+            "external": "[cidrSubnet(parameters('fortiGateAddressPrefix'), variables('subnetLength'), 0)]",
+            "internal": "[cidrSubnet(parameters('fortiGateAddressPrefix'), variables('subnetLength'), 1)]",
+            "hasync": "[cidrSubnet(parameters('fortiGateAddressPrefix'), variables('subnetLength'), 2)]",
+            "hamgmt": "[cidrSubnet(parameters('fortiGateAddressPrefix'), variables('subnetLength'), 3)]"
+        },
+        "subnetName": {
+            "external": "snet-fgt-external",
+            "internal": "snet-fgt-internal",
+            "hasync": "snet-fgt-hasync",
+            "hamgmt": "snet-fgt-hamgmt"
+        },
+        "subnetId": {
+            "external": "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), 'snet-fgt-external')]",
+            "internal": "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), 'snet-fgt-internal')]",
+            "hasync": "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), 'snet-fgt-hasync')]",
+            "hamgmt": "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), 'snet-fgt-hamgmt')]"
+        },
+        // Azure reserves .0-.3 of every subnet. .4 of the internal subnet is always the next hop (ILB frontend or single instance)
+        "ip": {
+            "externalGateway": "[cidrHost(variables('subnetPrefix').external, 0)]",
+            "internalGateway": "[cidrHost(variables('subnetPrefix').internal, 0)]",
+            "hamgmtGateway": "[cidrHost(variables('subnetPrefix').hamgmt, 0)]",
+            "externalA": "[if(variables('isHa'), cidrHost(variables('subnetPrefix').external, 4), cidrHost(variables('subnetPrefix').external, 3))]",
+            "externalB": "[cidrHost(variables('subnetPrefix').external, 5)]",
+            "internalA": "[if(variables('isHa'), cidrHost(variables('subnetPrefix').internal, 4), cidrHost(variables('subnetPrefix').internal, 3))]",
+            "internalB": "[cidrHost(variables('subnetPrefix').internal, 5)]",
+            "internalLb": "[cidrHost(variables('subnetPrefix').internal, 3)]",
+            "hasyncA": "[cidrHost(variables('subnetPrefix').hasync, 3)]",
+            "hasyncB": "[cidrHost(variables('subnetPrefix').hasync, 4)]",
+            "hamgmtA": "[cidrHost(variables('subnetPrefix').hamgmt, 3)]",
+            "hamgmtB": "[cidrHost(variables('subnetPrefix').hamgmt, 4)]"
+        },
+        "hasRemoteRoute": "[and(not(empty(parameters('remoteHubAddressPrefix'))), not(empty(parameters('remoteFortiGateAddressPrefix'))))]",
+        "remoteNextHop": "[if(variables('hasRemoteRoute'), cidrHost(cidrSubnet(parameters('remoteFortiGateAddressPrefix'), add(int(last(split(parameters('remoteFortiGateAddressPrefix'), '/'))), 2), 1), 3), '')]",
+        "vmNameA": "[concat(parameters('fortiGateName'), '-a')]",
+        "vmNameB": "[concat(parameters('fortiGateName'), '-b')]",
+        "nicName": {
+            "externalA": "[concat('nic-', parameters('fortiGateName'), '-a-port1')]",
+            "internalA": "[concat('nic-', parameters('fortiGateName'), '-a-port2')]",
+            "hasyncA": "[concat('nic-', parameters('fortiGateName'), '-a-port3')]",
+            "hamgmtA": "[concat('nic-', parameters('fortiGateName'), '-a-port4')]",
+            "externalB": "[concat('nic-', parameters('fortiGateName'), '-b-port1')]",
+            "internalB": "[concat('nic-', parameters('fortiGateName'), '-b-port2')]",
+            "hasyncB": "[concat('nic-', parameters('fortiGateName'), '-b-port3')]",
+            "hamgmtB": "[concat('nic-', parameters('fortiGateName'), '-b-port4')]"
+        },
+        "nsgName": {
+            "external": "[concat('nsg-', parameters('fortiGateName'), '-external')]",
+            "internal": "[concat('nsg-', parameters('fortiGateName'), '-internal')]",
+            "hasync": "[concat('nsg-', parameters('fortiGateName'), '-hasync')]",
+            "hamgmt": "[concat('nsg-', parameters('fortiGateName'), '-hamgmt')]"
+        },
+        "routeTableName": "[concat('rt-', parameters('fortiGateName'), '-internal')]",
+        "routeTableRef": {
+            "id": "[resourceId('Microsoft.Network/routeTables', concat('rt-', parameters('fortiGateName'), '-internal'))]"
+        },
+        "pipName": {
+            "external": "[concat('pip-', parameters('fortiGateName'))]",
+            "hamgmtA": "[concat('pip-', parameters('fortiGateName'), '-a-mgmt')]",
+            "hamgmtB": "[concat('pip-', parameters('fortiGateName'), '-b-mgmt')]"
+        },
+        "pipZones": "[if(greater(length(parameters('availabilityZones')), 1), createArray('1', '2', '3'), if(equals(length(parameters('availabilityZones')), 1), parameters('availabilityZones'), json('null')))]",
+        "elbName": "[concat('lbe-', parameters('fortiGateName'))]",
+        "ilbName": "[concat('lbi-', parameters('fortiGateName'))]",
+        "elbFrontendId": "[resourceId('Microsoft.Network/loadBalancers/frontendIPConfigurations', concat('lbe-', parameters('fortiGateName')), 'frontend-external')]",
+        "elbBackendId": "[resourceId('Microsoft.Network/loadBalancers/backendAddressPools', concat('lbe-', parameters('fortiGateName')), 'backend-fortigate')]",
+        "elbProbeId": "[resourceId('Microsoft.Network/loadBalancers/probes', concat('lbe-', parameters('fortiGateName')), 'probe-fortigate')]",
+        "ilbFrontendId": "[resourceId('Microsoft.Network/loadBalancers/frontendIPConfigurations', concat('lbi-', parameters('fortiGateName')), 'frontend-internal')]",
+        "ilbBackendId": "[resourceId('Microsoft.Network/loadBalancers/backendAddressPools', concat('lbi-', parameters('fortiGateName')), 'backend-fortigate')]",
+        "ilbProbeId": "[resourceId('Microsoft.Network/loadBalancers/probes', concat('lbi-', parameters('fortiGateName')), 'probe-fortigate')]",
+        "availabilitySetName": "[concat('avail-', parameters('fortiGateName'))]",
+        "useZonesHa": "[and(variables('isHa'), greaterOrEquals(length(parameters('availabilityZones')), 2))]",
+        "useAvailabilitySet": "[and(variables('isHa'), less(length(parameters('availabilityZones')), 2))]",
+        "availabilitySetRef": {
+            "id": "[resourceId('Microsoft.Compute/availabilitySets', concat('avail-', parameters('fortiGateName')))]"
+        },
+        "zonesA": "[if(greaterOrEquals(length(parameters('availabilityZones')), 1), if(or(variables('useZonesHa'), not(variables('isHa'))), createArray(string(first(parameters('availabilityZones')))), json('null')), json('null'))]",
+        "zonesB": "[if(variables('useZonesHa'), createArray(string(parameters('availabilityZones')[1])), json('null'))]",
+        "imageReference": {
+            "publisher": "fortinet",
+            "offer": "fortinet_fortigate-vm",
+            "sku": "[parameters('imagePlan')]",
+            "version": "[parameters('imageVersion')]"
+        },
+        "plan": {
+            "name": "[parameters('imagePlan')]",
+            "publisher": "fortinet",
+            "product": "fortinet_fortigate-vm"
+        },
+        "readerRoleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'acdd72a7-3385-48ef-bd42-f606fba81ae7')]",
+        "nicIdsA": "[if(variables('isHa'), createArray(createObject('id', resourceId('Microsoft.Network/networkInterfaces', variables('nicName').externalA), 'properties', createObject('primary', true())), createObject('id', resourceId('Microsoft.Network/networkInterfaces', variables('nicName').internalA), 'properties', createObject('primary', false())), createObject('id', resourceId('Microsoft.Network/networkInterfaces', variables('nicName').hasyncA), 'properties', createObject('primary', false())), createObject('id', resourceId('Microsoft.Network/networkInterfaces', variables('nicName').hamgmtA), 'properties', createObject('primary', false()))), createArray(createObject('id', resourceId('Microsoft.Network/networkInterfaces', variables('nicName').externalA), 'properties', createObject('primary', true())), createObject('id', resourceId('Microsoft.Network/networkInterfaces', variables('nicName').internalA), 'properties', createObject('primary', false()))))]",
+        "nicIdsB": [
+            {
+                "id": "[resourceId('Microsoft.Network/networkInterfaces', concat('nic-', parameters('fortiGateName'), '-b-port1'))]",
+                "properties": {
+                    "primary": true
+                }
+            },
+            {
+                "id": "[resourceId('Microsoft.Network/networkInterfaces', concat('nic-', parameters('fortiGateName'), '-b-port2'))]",
+                "properties": {
+                    "primary": false
+                }
+            },
+            {
+                "id": "[resourceId('Microsoft.Network/networkInterfaces', concat('nic-', parameters('fortiGateName'), '-b-port3'))]",
+                "properties": {
+                    "primary": false
+                }
+            },
+            {
+                "id": "[resourceId('Microsoft.Network/networkInterfaces', concat('nic-', parameters('fortiGateName'), '-b-port4'))]",
+                "properties": {
+                    "primary": false
+                }
+            }
+        ],
+        // FortiOS bootstrap configuration (customData). Policies are intentionally not created: like an empty Azure Firewall policy, the FortiGate denies all traffic until rules are added.
+        "fgtConfigCommon": "[concat('config system sdn-connector\n edit AzureSDN\n  set type azure\n next\nend\nconfig router static\n edit 1\n  set gateway ', variables('ip').externalGateway, '\n  set device port1\n next\n edit 2\n  set dst 10.0.0.0 255.0.0.0\n  set gateway ', variables('ip').internalGateway, '\n  set device port2\n next\n edit 3\n  set dst 172.16.0.0 255.240.0.0\n  set gateway ', variables('ip').internalGateway, '\n  set device port2\n next\n edit 4\n  set dst 192.168.0.0 255.255.0.0\n  set gateway ', variables('ip').internalGateway, '\n  set device port2\n next\n edit 5\n  set dst 168.63.129.16 255.255.255.255\n  set gateway ', variables('ip').internalGateway, '\n  set device port2\n next\n edit 6\n  set dst 168.63.129.16 255.255.255.255\n  set gateway ', variables('ip').externalGateway, '\n  set device port1\n next\nend\n')]",
+        "fgtConfigSingle": "[concat('config system global\n set hostname ', variables('vmNameA'), '\n set admintimeout 30\nend\n', variables('fgtConfigCommon'), 'config system interface\n edit port1\n  set mode static\n  set ip ', variables('ip').externalA, '/', string(variables('subnetLength')), '\n  set description external\n  set allowaccess ping\n next\n edit port2\n  set mode static\n  set ip ', variables('ip').internalA, '/', string(variables('subnetLength')), '\n  set description internal\n  set allowaccess ping https ssh\n next\nend\n')]",
+        "fgtConfigHaTemplate": "[concat('config system global\n set hostname {0}\n set admintimeout 30\nend\n', variables('fgtConfigCommon'), 'config system probe-response\n set http-probe-value OK\n set mode http-probe\nend\nconfig system interface\n edit port1\n  set mode static\n  set ip {1}/{5}\n  set description external\n  set allowaccess probe-response\n next\n edit port2\n  set mode static\n  set ip {2}/{5}\n  set description internal\n  set allowaccess probe-response\n next\n edit port3\n  set mode static\n  set ip {3}/{5}\n  set description hasync\n next\n edit port4\n  set mode static\n  set ip {4}/{5}\n  set description hamgmt\n  set allowaccess ping https ssh\n next\nend\nconfig system vdom-exception\n edit 1\n  set object system.interface\n next\n edit 2\n  set object router.static\n next\nend\nconfig system ha\n set group-name AzureHA\n set mode a-p\n set hbdev port3 100\n set session-pickup enable\n set session-pickup-connectionless enable\n set ha-mgmt-status enable\n config ha-mgmt-interfaces\n  edit 1\n   set interface port4\n   set gateway {6}\n  next\n end\n set override disable\n set priority {7}\n set unicast-hb enable\n set unicast-hb-peerip {8}\nend\n')]",
+        "fgtConfigA": "[if(variables('isHa'), format(variables('fgtConfigHaTemplate'), variables('vmNameA'), variables('ip').externalA, variables('ip').internalA, variables('ip').hasyncA, variables('ip').hamgmtA, string(variables('subnetLength')), variables('ip').hamgmtGateway, '255', variables('ip').hasyncB), variables('fgtConfigSingle'))]",
+        "fgtConfigB": "[format(variables('fgtConfigHaTemplate'), variables('vmNameB'), variables('ip').externalB, variables('ip').internalB, variables('ip').hasyncB, variables('ip').hamgmtB, string(variables('subnetLength')), variables('ip').hamgmtGateway, '1', variables('ip').hasyncA)]"
+    },
+    "resources": [
+        /*
+            Network security groups and route table
+        */
+        {
+            "type": "Microsoft.Network/networkSecurityGroups",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('nsgName').external]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "properties": {
+                "securityRules": [
+                    {
+                        // Traffic filtering is done by the FortiGate policies; the NSG only has to pass the traffic
+                        "name": "AllowAllInbound",
+                        "properties": {
+                            "priority": 100,
+                            "direction": "Inbound",
+                            "access": "Allow",
+                            "protocol": "*",
+                            "sourceAddressPrefix": "*",
+                            "sourcePortRange": "*",
+                            "destinationAddressPrefix": "*",
+                            "destinationPortRange": "*"
+                        }
+                    },
+                    {
+                        "name": "AllowAllOutbound",
+                        "properties": {
+                            "priority": 100,
+                            "direction": "Outbound",
+                            "access": "Allow",
+                            "protocol": "*",
+                            "sourceAddressPrefix": "*",
+                            "sourcePortRange": "*",
+                            "destinationAddressPrefix": "*",
+                            "destinationPortRange": "*"
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "type": "Microsoft.Network/networkSecurityGroups",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('nsgName').internal]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "properties": {
+                "securityRules": [
+                    {
+                        // Spoke and on-premises traffic towards any destination (incl. Internet) arrives on the internal NICs
+                        "name": "AllowVirtualNetworkInbound",
+                        "properties": {
+                            "priority": 100,
+                            "direction": "Inbound",
+                            "access": "Allow",
+                            "protocol": "*",
+                            "sourceAddressPrefix": "VirtualNetwork",
+                            "sourcePortRange": "*",
+                            "destinationAddressPrefix": "*",
+                            "destinationPortRange": "*"
+                        }
+                    },
+                    {
+                        "name": "AllowAllOutbound",
+                        "properties": {
+                            "priority": 100,
+                            "direction": "Outbound",
+                            "access": "Allow",
+                            "protocol": "*",
+                            "sourceAddressPrefix": "*",
+                            "sourcePortRange": "*",
+                            "destinationAddressPrefix": "*",
+                            "destinationPortRange": "*"
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "type": "Microsoft.Network/networkSecurityGroups",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('nsgName').hasync]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "properties": {
+                "securityRules": []
+            }
+        },
+        {
+            "type": "Microsoft.Network/networkSecurityGroups",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('nsgName').hamgmt]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "properties": {
+                "securityRules": [
+                    {
+                        "name": "AllowFortiGateManagementInbound",
+                        "properties": {
+                            "priority": 100,
+                            "direction": "Inbound",
+                            "access": "Allow",
+                            "protocol": "Tcp",
+                            "sourceAddressPrefix": "[parameters('mgmtSourceAddressPrefix')]",
+                            "sourcePortRange": "*",
+                            "destinationAddressPrefix": "*",
+                            "destinationPortRanges": [
+                                "443",
+                                "22"
+                            ]
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "condition": "[variables('hasRemoteRoute')]",
+            "type": "Microsoft.Network/routeTables",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('routeTableName')]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "properties": {
+                "disableBgpRoutePropagation": false,
+                "routes": [
+                    {
+                        "name": "remoteHub",
+                        "properties": {
+                            "addressPrefix": "[parameters('remoteHubAddressPrefix')]",
+                            "nextHopType": "VirtualAppliance",
+                            "nextHopIpAddress": "[variables('remoteNextHop')]"
+                        }
+                    }
+                ]
+            }
+        },
+        /*
+            FortiGate subnets in the existing hub virtual network (deployed sequentially to avoid conflicting VNet operations)
+        */
+        {
+            "type": "Microsoft.Network/virtualNetworks/subnets",
+            "apiVersion": "2023-09-01",
+            "name": "[concat(parameters('vnetName'), '/', variables('subnetName').external)]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName').external)]"
+            ],
+            "properties": {
+                "addressPrefix": "[variables('subnetPrefix').external]",
+                "networkSecurityGroup": {
+                    "id": "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName').external)]"
+                }
+            }
+        },
+        {
+            "type": "Microsoft.Network/virtualNetworks/subnets",
+            "apiVersion": "2023-09-01",
+            "name": "[concat(parameters('vnetName'), '/', variables('subnetName').internal)]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName').internal)]",
+                "[resourceId('Microsoft.Network/routeTables', variables('routeTableName'))]",
+                "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), variables('subnetName').external)]"
+            ],
+            "properties": {
+                "addressPrefix": "[variables('subnetPrefix').internal]",
+                "networkSecurityGroup": {
+                    "id": "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName').internal)]"
+                },
+                "routeTable": "[if(variables('hasRemoteRoute'), variables('routeTableRef'), json('null'))]"
+            }
+        },
+        {
+            "type": "Microsoft.Network/virtualNetworks/subnets",
+            "apiVersion": "2023-09-01",
+            "name": "[concat(parameters('vnetName'), '/', variables('subnetName').hasync)]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName').hasync)]",
+                "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), variables('subnetName').internal)]"
+            ],
+            "properties": {
+                "addressPrefix": "[variables('subnetPrefix').hasync]",
+                "networkSecurityGroup": {
+                    "id": "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName').hasync)]"
+                }
+            }
+        },
+        {
+            "type": "Microsoft.Network/virtualNetworks/subnets",
+            "apiVersion": "2023-09-01",
+            "name": "[concat(parameters('vnetName'), '/', variables('subnetName').hamgmt)]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName').hamgmt)]",
+                "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), variables('subnetName').hasync)]"
+            ],
+            "properties": {
+                "addressPrefix": "[variables('subnetPrefix').hamgmt]",
+                "networkSecurityGroup": {
+                    "id": "[resourceId('Microsoft.Network/networkSecurityGroups', variables('nsgName').hamgmt)]"
+                }
+            }
+        },
+        /*
+            Public IP addresses
+        */
+        {
+            "type": "Microsoft.Network/publicIPAddresses",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('pipName').external]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "zones": "[variables('pipZones')]",
+            "sku": {
+                "name": "Standard",
+                "tier": "Regional"
+            },
+            "properties": {
+                "publicIPAllocationMethod": "Static",
+                "publicIPAddressVersion": "IPv4"
+            }
+        },
+        {
+            "condition": "[variables('isHa')]",
+            "type": "Microsoft.Network/publicIPAddresses",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('pipName').hamgmtA]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "zones": "[variables('pipZones')]",
+            "sku": {
+                "name": "Standard",
+                "tier": "Regional"
+            },
+            "properties": {
+                "publicIPAllocationMethod": "Static",
+                "publicIPAddressVersion": "IPv4"
+            }
+        },
+        {
+            "condition": "[variables('isHa')]",
+            "type": "Microsoft.Network/publicIPAddresses",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('pipName').hamgmtB]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "zones": "[variables('pipZones')]",
+            "sku": {
+                "name": "Standard",
+                "tier": "Regional"
+            },
+            "properties": {
+                "publicIPAllocationMethod": "Static",
+                "publicIPAddressVersion": "IPv4"
+            }
+        },
+        /*
+            Load balancers (Active/Passive only)
+        */
+        {
+            "condition": "[variables('isHa')]",
+            "type": "Microsoft.Network/loadBalancers",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('elbName')]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "sku": {
+                "name": "Standard",
+                "tier": "Regional"
+            },
+            "dependsOn": [
+                "[resourceId('Microsoft.Network/publicIPAddresses', variables('pipName').external)]"
+            ],
+            "properties": {
+                "frontendIPConfigurations": [
+                    {
+                        "name": "frontend-external",
+                        "properties": {
+                            "publicIPAddress": {
+                                "id": "[resourceId('Microsoft.Network/publicIPAddresses', variables('pipName').external)]"
+                            }
+                        }
+                    }
+                ],
+                "backendAddressPools": [
+                    {
+                        "name": "backend-fortigate"
+                    }
+                ],
+                "probes": [
+                    {
+                        "name": "probe-fortigate",
+                        "properties": {
+                            "protocol": "Tcp",
+                            "port": 8008,
+                            "intervalInSeconds": 5,
+                            "numberOfProbes": 2
+                        }
+                    }
+                ],
+                "loadBalancingRules": [],
+                "outboundRules": [
+                    {
+                        "name": "outbound-fortigate",
+                        "properties": {
+                            "protocol": "All",
+                            "allocatedOutboundPorts": 0,
+                            "idleTimeoutInMinutes": 4,
+                            "enableTcpReset": false,
+                            "frontendIPConfigurations": [
+                                {
+                                    "id": "[variables('elbFrontendId')]"
+                                }
+                            ],
+                            "backendAddressPool": {
+                                "id": "[variables('elbBackendId')]"
+                            }
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "condition": "[variables('isHa')]",
+            "type": "Microsoft.Network/loadBalancers",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('ilbName')]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "sku": {
+                "name": "Standard",
+                "tier": "Regional"
+            },
+            "dependsOn": [
+                "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), variables('subnetName').internal)]"
+            ],
+            "properties": {
+                "frontendIPConfigurations": [
+                    {
+                        "name": "frontend-internal",
+                        "zones": "[variables('pipZones')]",
+                        "properties": {
+                            "privateIPAllocationMethod": "Static",
+                            "privateIPAddress": "[variables('ip').internalLb]",
+                            "privateIPAddressVersion": "IPv4",
+                            "subnet": {
+                                "id": "[variables('subnetId').internal]"
+                            }
+                        }
+                    }
+                ],
+                "backendAddressPools": [
+                    {
+                        "name": "backend-fortigate"
+                    }
+                ],
+                "probes": [
+                    {
+                        "name": "probe-fortigate",
+                        "properties": {
+                            "protocol": "Tcp",
+                            "port": 8008,
+                            "intervalInSeconds": 5,
+                            "numberOfProbes": 2
+                        }
+                    }
+                ],
+                "loadBalancingRules": [
+                    {
+                        "name": "ha-ports",
+                        "properties": {
+                            "frontendIPConfiguration": {
+                                "id": "[variables('ilbFrontendId')]"
+                            },
+                            "backendAddressPool": {
+                                "id": "[variables('ilbBackendId')]"
+                            },
+                            "probe": {
+                                "id": "[variables('ilbProbeId')]"
+                            },
+                            "protocol": "All",
+                            "frontendPort": 0,
+                            "backendPort": 0,
+                            "enableFloatingIP": true,
+                            "idleTimeoutInMinutes": 5,
+                            "loadDistribution": "Default"
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "condition": "[variables('useAvailabilitySet')]",
+            "type": "Microsoft.Compute/availabilitySets",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('availabilitySetName')]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "sku": {
+                "name": "Aligned"
+            },
+            "properties": {
+                "platformFaultDomainCount": 2,
+                "platformUpdateDomainCount": 2
+            }
+        },
+        /*
+            Network interfaces FortiGate A (Single and Active/Passive)
+        */
+        {
+            "type": "Microsoft.Network/networkInterfaces",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('nicName').externalA]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), variables('subnetName').hamgmt)]",
+                "[resourceId('Microsoft.Network/publicIPAddresses', variables('pipName').external)]",
+                "[resourceId('Microsoft.Network/loadBalancers', variables('elbName'))]"
+            ],
+            "properties": {
+                "enableIPForwarding": true,
+                "enableAcceleratedNetworking": "[parameters('acceleratedNetworking')]",
+                "ipConfigurations": [
+                    {
+                        "name": "ipconfig1",
+                        "properties": {
+                            "privateIPAllocationMethod": "Static",
+                            "privateIPAddress": "[variables('ip').externalA]",
+                            "subnet": {
+                                "id": "[variables('subnetId').external]"
+                            },
+                            "publicIPAddress": "[if(variables('isHa'), json('null'), createObject('id', resourceId('Microsoft.Network/publicIPAddresses', variables('pipName').external)))]",
+                            "loadBalancerBackendAddressPools": "[if(variables('isHa'), createArray(createObject('id', variables('elbBackendId'))), json('[]'))]"
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "type": "Microsoft.Network/networkInterfaces",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('nicName').internalA]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), variables('subnetName').hamgmt)]",
+                "[resourceId('Microsoft.Network/loadBalancers', variables('ilbName'))]"
+            ],
+            "properties": {
+                "enableIPForwarding": true,
+                "enableAcceleratedNetworking": "[parameters('acceleratedNetworking')]",
+                "ipConfigurations": [
+                    {
+                        "name": "ipconfig1",
+                        "properties": {
+                            "privateIPAllocationMethod": "Static",
+                            "privateIPAddress": "[variables('ip').internalA]",
+                            "subnet": {
+                                "id": "[variables('subnetId').internal]"
+                            },
+                            "loadBalancerBackendAddressPools": "[if(variables('isHa'), createArray(createObject('id', variables('ilbBackendId'))), json('[]'))]"
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "condition": "[variables('isHa')]",
+            "type": "Microsoft.Network/networkInterfaces",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('nicName').hasyncA]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), variables('subnetName').hamgmt)]"
+            ],
+            "properties": {
+                "enableIPForwarding": true,
+                "enableAcceleratedNetworking": "[parameters('acceleratedNetworking')]",
+                "ipConfigurations": [
+                    {
+                        "name": "ipconfig1",
+                        "properties": {
+                            "privateIPAllocationMethod": "Static",
+                            "privateIPAddress": "[variables('ip').hasyncA]",
+                            "subnet": {
+                                "id": "[variables('subnetId').hasync]"
+                            }
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "condition": "[variables('isHa')]",
+            "type": "Microsoft.Network/networkInterfaces",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('nicName').hamgmtA]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), variables('subnetName').hamgmt)]",
+                "[resourceId('Microsoft.Network/publicIPAddresses', variables('pipName').hamgmtA)]"
+            ],
+            "properties": {
+                "enableIPForwarding": true,
+                "enableAcceleratedNetworking": "[parameters('acceleratedNetworking')]",
+                "ipConfigurations": [
+                    {
+                        "name": "ipconfig1",
+                        "properties": {
+                            "privateIPAllocationMethod": "Static",
+                            "privateIPAddress": "[variables('ip').hamgmtA]",
+                            "subnet": {
+                                "id": "[variables('subnetId').hamgmt]"
+                            },
+                            "publicIPAddress": {
+                                "id": "[resourceId('Microsoft.Network/publicIPAddresses', variables('pipName').hamgmtA)]"
+                            }
+                        }
+                    }
+                ]
+            }
+        },
+        /*
+            Network interfaces FortiGate B (Active/Passive only)
+        */
+        {
+            "condition": "[variables('isHa')]",
+            "type": "Microsoft.Network/networkInterfaces",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('nicName').externalB]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), variables('subnetName').hamgmt)]",
+                "[resourceId('Microsoft.Network/loadBalancers', variables('elbName'))]"
+            ],
+            "properties": {
+                "enableIPForwarding": true,
+                "enableAcceleratedNetworking": "[parameters('acceleratedNetworking')]",
+                "ipConfigurations": [
+                    {
+                        "name": "ipconfig1",
+                        "properties": {
+                            "privateIPAllocationMethod": "Static",
+                            "privateIPAddress": "[variables('ip').externalB]",
+                            "subnet": {
+                                "id": "[variables('subnetId').external]"
+                            },
+                            "loadBalancerBackendAddressPools": [
+                                {
+                                    "id": "[variables('elbBackendId')]"
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "condition": "[variables('isHa')]",
+            "type": "Microsoft.Network/networkInterfaces",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('nicName').internalB]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), variables('subnetName').hamgmt)]",
+                "[resourceId('Microsoft.Network/loadBalancers', variables('ilbName'))]"
+            ],
+            "properties": {
+                "enableIPForwarding": true,
+                "enableAcceleratedNetworking": "[parameters('acceleratedNetworking')]",
+                "ipConfigurations": [
+                    {
+                        "name": "ipconfig1",
+                        "properties": {
+                            "privateIPAllocationMethod": "Static",
+                            "privateIPAddress": "[variables('ip').internalB]",
+                            "subnet": {
+                                "id": "[variables('subnetId').internal]"
+                            },
+                            "loadBalancerBackendAddressPools": [
+                                {
+                                    "id": "[variables('ilbBackendId')]"
+                                }
+                            ]
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "condition": "[variables('isHa')]",
+            "type": "Microsoft.Network/networkInterfaces",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('nicName').hasyncB]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), variables('subnetName').hamgmt)]"
+            ],
+            "properties": {
+                "enableIPForwarding": true,
+                "enableAcceleratedNetworking": "[parameters('acceleratedNetworking')]",
+                "ipConfigurations": [
+                    {
+                        "name": "ipconfig1",
+                        "properties": {
+                            "privateIPAllocationMethod": "Static",
+                            "privateIPAddress": "[variables('ip').hasyncB]",
+                            "subnet": {
+                                "id": "[variables('subnetId').hasync]"
+                            }
+                        }
+                    }
+                ]
+            }
+        },
+        {
+            "condition": "[variables('isHa')]",
+            "type": "Microsoft.Network/networkInterfaces",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('nicName').hamgmtB]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Network/virtualNetworks/subnets', parameters('vnetName'), variables('subnetName').hamgmt)]",
+                "[resourceId('Microsoft.Network/publicIPAddresses', variables('pipName').hamgmtB)]"
+            ],
+            "properties": {
+                "enableIPForwarding": true,
+                "enableAcceleratedNetworking": "[parameters('acceleratedNetworking')]",
+                "ipConfigurations": [
+                    {
+                        "name": "ipconfig1",
+                        "properties": {
+                            "privateIPAllocationMethod": "Static",
+                            "privateIPAddress": "[variables('ip').hamgmtB]",
+                            "subnet": {
+                                "id": "[variables('subnetId').hamgmt]"
+                            },
+                            "publicIPAddress": {
+                                "id": "[resourceId('Microsoft.Network/publicIPAddresses', variables('pipName').hamgmtB)]"
+                            }
+                        }
+                    }
+                ]
+            }
+        },
+        /*
+            FortiGate virtual machines
+        */
+        {
+            "type": "Microsoft.Compute/virtualMachines",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('vmNameA')]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "zones": "[variables('zonesA')]",
+            "identity": {
+                "type": "SystemAssigned"
+            },
+            "plan": "[variables('plan')]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Network/networkInterfaces', variables('nicName').externalA)]",
+                "[resourceId('Microsoft.Network/networkInterfaces', variables('nicName').internalA)]",
+                "[resourceId('Microsoft.Network/networkInterfaces', variables('nicName').hasyncA)]",
+                "[resourceId('Microsoft.Network/networkInterfaces', variables('nicName').hamgmtA)]",
+                "[resourceId('Microsoft.Compute/availabilitySets', variables('availabilitySetName'))]"
+            ],
+            "properties": {
+                "hardwareProfile": {
+                    "vmSize": "[parameters('vmSize')]"
+                },
+                "availabilitySet": "[if(variables('useAvailabilitySet'), variables('availabilitySetRef'), json('null'))]",
+                "osProfile": {
+                    "computerName": "[variables('vmNameA')]",
+                    "adminUsername": "[parameters('adminUsername')]",
+                    "adminPassword": "[parameters('adminPassword')]",
+                    "customData": "[base64(variables('fgtConfigA'))]"
+                },
+                "storageProfile": {
+                    "imageReference": "[variables('imageReference')]",
+                    "osDisk": {
+                        "createOption": "FromImage",
+                        "managedDisk": {
+                            "storageAccountType": "Premium_LRS"
+                        }
+                    },
+                    "dataDisks": [
+                        {
+                            "lun": 0,
+                            "diskSizeGB": 30,
+                            "createOption": "Empty",
+                            "managedDisk": {
+                                "storageAccountType": "Premium_LRS"
+                            }
+                        }
+                    ]
+                },
+                "networkProfile": {
+                    "networkInterfaces": "[variables('nicIdsA')]"
+                },
+                "diagnosticsProfile": {
+                    "bootDiagnostics": {
+                        "enabled": true
+                    }
+                }
+            }
+        },
+        {
+            "condition": "[variables('isHa')]",
+            "type": "Microsoft.Compute/virtualMachines",
+            "apiVersion": "2023-09-01",
+            "name": "[variables('vmNameB')]",
+            "location": "[parameters('location')]",
+            "tags": "[parameters('tags')]",
+            "zones": "[variables('zonesB')]",
+            "identity": {
+                "type": "SystemAssigned"
+            },
+            "plan": "[variables('plan')]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Network/networkInterfaces', variables('nicName').externalB)]",
+                "[resourceId('Microsoft.Network/networkInterfaces', variables('nicName').internalB)]",
+                "[resourceId('Microsoft.Network/networkInterfaces', variables('nicName').hasyncB)]",
+                "[resourceId('Microsoft.Network/networkInterfaces', variables('nicName').hamgmtB)]",
+                "[resourceId('Microsoft.Compute/availabilitySets', variables('availabilitySetName'))]"
+            ],
+            "properties": {
+                "hardwareProfile": {
+                    "vmSize": "[parameters('vmSize')]"
+                },
+                "availabilitySet": "[if(variables('useAvailabilitySet'), variables('availabilitySetRef'), json('null'))]",
+                "osProfile": {
+                    "computerName": "[variables('vmNameB')]",
+                    "adminUsername": "[parameters('adminUsername')]",
+                    "adminPassword": "[parameters('adminPassword')]",
+                    "customData": "[base64(variables('fgtConfigB'))]"
+                },
+                "storageProfile": {
+                    "imageReference": "[variables('imageReference')]",
+                    "osDisk": {
+                        "createOption": "FromImage",
+                        "managedDisk": {
+                            "storageAccountType": "Premium_LRS"
+                        }
+                    },
+                    "dataDisks": [
+                        {
+                            "lun": 0,
+                            "diskSizeGB": 30,
+                            "createOption": "Empty",
+                            "managedDisk": {
+                                "storageAccountType": "Premium_LRS"
+                            }
+                        }
+                    ]
+                },
+                "networkProfile": {
+                    "networkInterfaces": "[variables('nicIdsB')]"
+                },
+                "diagnosticsProfile": {
+                    "bootDiagnostics": {
+                        "enabled": true
+                    }
+                }
+            }
+        },
+        /*
+            Reader role for the FortiGate Azure SDN connector (managed identity) on the hub resource group
+        */
+        {
+            "type": "Microsoft.Authorization/roleAssignments",
+            "apiVersion": "2022-04-01",
+            "name": "[guid(resourceGroup().id, variables('vmNameA'), 'Reader')]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Compute/virtualMachines', variables('vmNameA'))]"
+            ],
+            "properties": {
+                "roleDefinitionId": "[variables('readerRoleDefinitionId')]",
+                "principalId": "[reference(resourceId('Microsoft.Compute/virtualMachines', variables('vmNameA')), '2023-09-01', 'full').identity.principalId]",
+                "principalType": "ServicePrincipal"
+            }
+        },
+        {
+            "condition": "[variables('isHa')]",
+            "type": "Microsoft.Authorization/roleAssignments",
+            "apiVersion": "2022-04-01",
+            "name": "[guid(resourceGroup().id, variables('vmNameB'), 'Reader')]",
+            "dependsOn": [
+                "[resourceId('Microsoft.Compute/virtualMachines', variables('vmNameB'))]"
+            ],
+            "properties": {
+                "roleDefinitionId": "[variables('readerRoleDefinitionId')]",
+                "principalId": "[if(variables('isHa'), reference(resourceId('Microsoft.Compute/virtualMachines', variables('vmNameB')), '2023-09-01', 'full').identity.principalId, '')]",
+                "principalType": "ServicePrincipal"
+            }
+        }
+    ],
+    "outputs": {
+        "internalNextHopIp": {
+            "type": "string",
+            "value": "[if(variables('isHa'), variables('ip').internalLb, variables('ip').internalA)]"
+        },
+        "externalPublicIpAddress": {
+            "type": "string",
+            "value": "[reference(resourceId('Microsoft.Network/publicIPAddresses', variables('pipName').external), '2023-09-01').ipAddress]"
+        },
+        "subnetPrefixes": {
+            "type": "object",
+            "value": "[variables('subnetPrefix')]"
+        }
+    }
+}

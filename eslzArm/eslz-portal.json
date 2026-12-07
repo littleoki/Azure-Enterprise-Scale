@@ -3170,7 +3170,7 @@
                         {
                             "name": "enableAzFw",
                             "type": "Microsoft.Common.OptionsGroup",
-                            "label": "Deploy Azure Firewall",
+                            "label": "Deploy firewall",
                             "defaultValue": "Yes (recommended)",
                             "visible": "[or(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').enableHub, 'vwan'))]",
                             "toolTip": "If 'Yes' is selected when also adding a subscription for connectivity, ARM will deploy Azure Firewall",
@@ -3188,6 +3188,219 @@
                             }
                         },
                         {
+                            "name": "firewallType",
+                            "type": "Microsoft.Common.OptionsGroup",
+                            "label": "Firewall solution",
+                            "defaultValue": "Azure Firewall",
+                            "visible": "[and(equals(steps('connectivity').enableHub, 'vhub'), or(equals(steps('connectivity').enableAzFw, 'Yes'), equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes')))]",
+                            "toolTip": "Select the firewall that secures the hub virtual network(s). The selection applies to the primary and the secondary region.",
+                            "constraints": {
+                                "allowedValues": [
+                                    {
+                                        "label": "Azure Firewall",
+                                        "value": "AzureFirewall"
+                                    },
+                                    {
+                                        "label": "Fortinet FortiGate NGFW (PAYG)",
+                                        "value": "FortiGate"
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "name": "esFgtInfo",
+                            "type": "Microsoft.Common.InfoBox",
+                            "visible": "[and(or(equals(steps('connectivity').enableAzFw, 'Yes'), equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes')), and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate')))]",
+                            "options": {
+                                "text": "The FortiGate-VM is deployed from the Azure Marketplace (offer fortinet_fortigate-vm, Pay-as-you-go). License costs are billed per vCPU in addition to the VM costs. The Marketplace terms of the selected plan must be accepted once in the connectivity subscription before the deployment (see eslzArm/prerequisites/Approve-FortiGateMarketplaceTerms.ps1). Like an Azure Firewall without rules, the FortiGate denies all traffic until firewall policies are configured. The internal next hop for user defined routes is the 4th address of the internal FortiGate subnet.",
+                                "uri": "https://docs.fortinet.com/document/fortigate-public-cloud/7.4.0/azure-administration-guide",
+                                "style": "Info"
+                            }
+                        },
+                        {
+                            "name": "fortiGateDeploymentMode",
+                            "type": "Microsoft.Common.OptionsGroup",
+                            "label": "FortiGate deployment mode",
+                            "defaultValue": "Active/Passive HA (recommended)",
+                            "visible": "[and(or(equals(steps('connectivity').enableAzFw, 'Yes'), equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes')), and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate')))]",
+                            "toolTip": "Active/Passive deploys two FortiGate VMs (FGCP) behind an external and an internal Standard Load Balancer (Fortinet reference design). Single deploys one FortiGate VM without load balancers.",
+                            "constraints": {
+                                "allowedValues": [
+                                    {
+                                        "label": "Active/Passive HA (recommended)",
+                                        "value": "ActivePassive"
+                                    },
+                                    {
+                                        "label": "Single VM",
+                                        "value": "Single"
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "name": "fortiGateImagePlan",
+                            "type": "Microsoft.Common.DropDown",
+                            "label": "FortiOS version (PAYG plan)",
+                            "defaultValue": "FortiOS 7.4 (Gen2)",
+                            "visible": "[and(or(equals(steps('connectivity').enableAzFw, 'Yes'), equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes')), and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate')))]",
+                            "toolTip": "Marketplace plan of the offer fortinet_fortigate-vm. The latest image of the selected plan is deployed.",
+                            "constraints": {
+                                "allowedValues": [
+                                    {
+                                        "label": "FortiOS 8.0 (Gen2)",
+                                        "value": "fortinet_fg-vm_payg_80_g2"
+                                    },
+                                    {
+                                        "label": "FortiOS 7.6 (Gen2)",
+                                        "value": "fortinet_fg-vm_payg_76_g2"
+                                    },
+                                    {
+                                        "label": "FortiOS 7.6 (Gen1)",
+                                        "value": "fortinet_fg-vm_payg_76"
+                                    },
+                                    {
+                                        "label": "FortiOS 7.4 (Gen2)",
+                                        "value": "fortinet_fg-vm_payg_74_g2"
+                                    },
+                                    {
+                                        "label": "FortiOS 7.4 (Gen1)",
+                                        "value": "fortinet_fg-vm_payg_74"
+                                    },
+                                    {
+                                        "label": "FortiOS 7.2 (Gen1)",
+                                        "value": "fortinet_fg-vm_payg_72"
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "name": "fortiGateVmSize",
+                            "type": "Microsoft.Common.DropDown",
+                            "label": "FortiGate VM size",
+                            "defaultValue": "Standard_DS3_v2 (4 vCPU, 4 NICs)",
+                            "visible": "[and(or(equals(steps('connectivity').enableAzFw, 'Yes'), equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes')), and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate')))]",
+                            "toolTip": "Active/Passive requires 4 NICs per VM. PAYG license costs scale with the number of vCPUs.",
+                            "constraints": {
+                                "allowedValues": [
+                                    {
+                                        "label": "Standard_DS3_v2 (4 vCPU, 4 NICs)",
+                                        "value": "Standard_DS3_v2"
+                                    },
+                                    {
+                                        "label": "Standard_F8s_v2 (8 vCPU, 4 NICs)",
+                                        "value": "Standard_F8s_v2"
+                                    },
+                                    {
+                                        "label": "Standard_D8s_v5 (8 vCPU, 4 NICs)",
+                                        "value": "Standard_D8s_v5"
+                                    },
+                                    {
+                                        "label": "Standard_D16s_v5 (16 vCPU, 8 NICs)",
+                                        "value": "Standard_D16s_v5"
+                                    },
+                                    {
+                                        "label": "Standard_F4s_v2 (4 vCPU, 2 NICs, Single only)",
+                                        "value": "Standard_F4s_v2"
+                                    },
+                                    {
+                                        "label": "Standard_D2s_v5 (2 vCPU, 2 NICs, Single only)",
+                                        "value": "Standard_D2s_v5"
+                                    }
+                                ],
+                                "validations": [
+                                    {
+                                        "isValid": "[or(equals(steps('connectivity').fortiGateDeploymentMode, 'Single'), not(contains(split('Standard_F4s_v2,Standard_D2s_v5', ','), steps('connectivity').fortiGateVmSize)))]",
+                                        "message": "Active/Passive requires a VM size with at least 4 NICs."
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "name": "fortiGateAdminUsername",
+                            "type": "Microsoft.Common.TextBox",
+                            "label": "FortiGate administrator username",
+                            "defaultValue": "fgtadmin",
+                            "visible": "[and(or(equals(steps('connectivity').enableAzFw, 'Yes'), equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes')), and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate')))]",
+                            "toolTip": "'admin' and 'root' are reserved by Azure.",
+                            "constraints": {
+                                "required": true,
+                                "validations": [
+                                    {
+                                        "regex": "^(?!(admin|root|administrator)$)[a-z][a-z0-9_-]{2,19}$",
+                                        "message": "3-20 lowercase characters, digits, '_' or '-'; must start with a letter; 'admin', 'root' and 'administrator' are not allowed."
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "name": "fortiGateAdminPassword",
+                            "type": "Microsoft.Common.PasswordBox",
+                            "label": {
+                                "password": "FortiGate administrator password",
+                                "confirmPassword": "Confirm password"
+                            },
+                            "visible": "[and(or(equals(steps('connectivity').enableAzFw, 'Yes'), equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes')), and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate')))]",
+                            "toolTip": "At least 12 characters from 3 of the 4 classes (upper case, lower case, digits, special characters). The characters '\\' and '-' are not allowed.",
+                            "constraints": {
+                                "required": true,
+                                "regex": "^(?!.*[\\\\-])(?=.{12,72}$)(?:(?=.*[a-z])(?=.*[A-Z])(?=.*\\d)|(?=.*[a-z])(?=.*[A-Z])(?=.*[^A-Za-z0-9])|(?=.*[a-z])(?=.*\\d)(?=.*[^A-Za-z0-9])|(?=.*[A-Z])(?=.*\\d)(?=.*[^A-Za-z0-9])).*$",
+                                "validationMessage": "At least 12 characters from 3 of the 4 classes (upper case, lower case, digits, special characters); '\\' and '-' are not allowed."
+                            },
+                            "options": {
+                                "hideConfirmation": false
+                            }
+                        },
+                        {
+                            "name": "subnetMaskForFgt",
+                            "type": "Microsoft.Common.TextBox",
+                            "label": "Address range for FortiGate subnets",
+                            "toolTip": "Provide an address prefix in CIDR notation (/20 - /26). It is split into four equal subnets: external, internal, HA sync and HA management (e.g. 10.100.0.0/24 results in four /26 subnets).",
+                            "defaultValue": "10.100.0.0/24",
+                            "visible": "[and(equals(steps('connectivity').enableAzFw, 'Yes'), and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate')))]",
+                            "constraints": {
+                                "required": true,
+                                "validations": [
+                                    {
+                                        "regex": "^(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(?:/(2[0-6]))$",
+                                        "message": "Invalid CIDR range. The address prefix must be in the range [20,26]."
+                                    },
+                                    {
+                                        "isValid": "[if(greaterOrEquals(last(split(steps('connectivity').esAddressHubHS, '/')), 8), equals(last(take(split(first(split(steps('connectivity').esAddressHubHS, '/')), '.'), 1)), last(take(split(first(split(steps('connectivity').subnetMaskForFgt, '/')), '.'), 1))), true)]",
+                                        "message": "CIDR range not within virtual network CIDR range (first octet)."
+                                    },
+                                    {
+                                        "isValid": "[if(greaterOrEquals(last(split(steps('connectivity').esAddressHubHS, '/')), 16), equals(last(take(split(first(split(steps('connectivity').esAddressHubHS, '/')), '.'), 2)), last(take(split(first(split(steps('connectivity').subnetMaskForFgt, '/')), '.'), 2))), true)]",
+                                        "message": "CIDR range not within virtual network CIDR range (second octet)."
+                                    },
+                                    {
+                                        "isValid": "[if(greaterOrEquals(last(split(steps('connectivity').esAddressHubHS, '/')), 24), equals(last(take(split(first(split(steps('connectivity').esAddressHubHS, '/')), '.'), 3)), last(take(split(first(split(steps('connectivity').subnetMaskForFgt, '/')), '.'), 3))), true)]",
+                                        "message": "CIDR range not within virtual network CIDR range (third octet)."
+                                    },
+                                    {
+                                        "isValid": "[lessOrEquals(last(split(steps('connectivity').esAddressHubHS, '/')), last(split(steps('connectivity').subnetMaskForFgt, '/')))]",
+                                        "message": "CIDR range not within virtual network CIDR range (subnet mask)."
+                                    }
+                                ]
+                            }
+                        },
+                        {
+                            "name": "fortiGateMgmtSourceAddressPrefix",
+                            "type": "Microsoft.Common.TextBox",
+                            "label": "Allowed source for FortiGate management",
+                            "defaultValue": "VirtualNetwork",
+                            "visible": "[and(or(equals(steps('connectivity').enableAzFw, 'Yes'), equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes')), and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate')))]",
+                            "toolTip": "CIDR (e.g. 203.0.113.10/32) or service tag that may reach the FortiGate management interfaces via HTTPS/SSH. 'VirtualNetwork' restricts management to private connectivity (VPN, ExpressRoute, Bastion).",
+                            "constraints": {
+                                "required": true,
+                                "validations": [
+                                    {
+                                        "regex": "^([A-Za-z][A-Za-z0-9.]*|((25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)/(3[0-2]|[12]?\\d))$",
+                                        "message": "Provide a CIDR range or an Azure service tag."
+                                    }
+                                ]
+                            }
+                        },
+                        {
                             "name": "firewallSku",
                             "type": "Microsoft.Common.DropDown",
                             "label": "Select Azure Firewall tier",
@@ -3196,7 +3409,7 @@
                             "selectAll": false,
                             "filter": false,
                             "multiLine": true,
-                            "visible": "[equals(steps('connectivity').enableAzFw, 'Yes')]",
+                            "visible": "[and(equals(steps('connectivity').enableAzFw, 'Yes'), not(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate'))))]",
                             "toolTip": "Select Azure Firewall tier",
                             "constraints": {
                                 "allowedValues": [
@@ -3231,7 +3444,7 @@
                         {
                             "name": "firewallZones",
                             "type": "Microsoft.Common.DropDown",
-                            "label": "Select Availability Zones for the Azure Firewall",
+                            "label": "Select Availability Zones for the firewall",
                             "defaultValue": [
                                 {
                                     "value": "1"
@@ -3271,7 +3484,7 @@
                             "label": "Azure Firewall name",
                             "toolTip": "Name for the Azure Firewall",
                             "defaultValue": "afw-alz-prod",
-                            "visible": "[and(equals(steps('core').namingConvention, 'custom'), equals(steps('connectivity').enableAzFw, 'Yes'))]",
+                            "visible": "[and(and(equals(steps('core').namingConvention, 'custom'), equals(steps('connectivity').enableAzFw, 'Yes')), not(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate'))))]",
                             "constraints": {
                                 "regex": "^[a-zA-Z0-9][a-zA-Z0-9-_.]{0,78}[a-zA-Z0-9_]$",
                                 "validationMessage": "Azure Firewall name must be 2-80 characters long and can contain alphanumeric characters, hyphens, underscores, and periods."
@@ -3283,7 +3496,7 @@
                             "label": "Azure Firewall Policy name",
                             "toolTip": "Name for the Azure Firewall Policy",
                             "defaultValue": "afwp-alz-prod",
-                            "visible": "[and(equals(steps('core').namingConvention, 'custom'), equals(steps('connectivity').enableAzFw, 'Yes'))]",
+                            "visible": "[and(and(equals(steps('core').namingConvention, 'custom'), equals(steps('connectivity').enableAzFw, 'Yes')), not(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate'))))]",
                             "constraints": {
                                 "regex": "^[a-zA-Z0-9][a-zA-Z0-9-_.]{0,78}[a-zA-Z0-9_]$",
                                 "validationMessage": "Azure Firewall Policy name must be 2-80 characters long and can contain alphanumeric characters, hyphens, underscores, and periods."
@@ -3295,7 +3508,7 @@
                             "label": "Azure Firewall public IP name",
                             "toolTip": "Name for the Azure Firewall public IP address",
                             "defaultValue": "pip-afw-alz-prod",
-                            "visible": "[and(equals(steps('core').namingConvention, 'custom'), equals(steps('connectivity').enableAzFw, 'Yes'))]",
+                            "visible": "[and(and(equals(steps('core').namingConvention, 'custom'), equals(steps('connectivity').enableAzFw, 'Yes')), not(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate'))))]",
                             "constraints": {
                                 "regex": "^[a-zA-Z0-9][a-zA-Z0-9-_.]{0,78}[a-zA-Z0-9_]$",
                                 "validationMessage": "Public IP name must be 2-80 characters long and can contain alphanumeric characters, hyphens, underscores, and periods."
@@ -3307,7 +3520,7 @@
                             "label": "Subnet for Azure Firewall",
                             "toolTip": "Provide address prefix in CIDR notation (e.g 10.100.0.0/24)",
                             "defaultValue": "10.100.0.0/24",
-                            "visible": "[and(equals(steps('connectivity').enableAzFw, 'Yes'), not(equals(steps('connectivity').enableHub, 'vwan')))]",
+                            "visible": "[and(and(equals(steps('connectivity').enableAzFw, 'Yes'), not(equals(steps('connectivity').enableHub, 'vwan'))), not(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate'))))]",
                             "constraints": {
                                 "required": true,
                                 "validations": [
@@ -3340,7 +3553,7 @@
                             "label": "Subnet for Azure Firewall Mgmt",
                             "toolTip": "Provide address prefix in CIDR notation (e.g 10.100.0.0/26)",
                             "defaultValue": "10.100.2.0/24",
-                            "visible": "[and(equals(steps('connectivity').enableAzFw, 'Yes'), not(equals(steps('connectivity').enableHub, 'vwan')))]",
+                            "visible": "[and(and(equals(steps('connectivity').enableAzFw, 'Yes'), not(equals(steps('connectivity').enableHub, 'vwan'))), not(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate'))))]",
                             "constraints": {
                                 "required": true,
                                 "validations": [
@@ -3372,7 +3585,7 @@
                             "type": "Microsoft.Common.OptionsGroup",
                             "label": "Enable Azure Firewall as a DNS proxy",
                             "defaultValue": "No",
-                            "visible": "[and(equals(steps('connectivity').enableAzFw, 'Yes'), not(equals(steps('connectivity').firewallSku, 'Basic')))]",
+                            "visible": "[and(and(equals(steps('connectivity').enableAzFw, 'Yes'), not(equals(steps('connectivity').firewallSku, 'Basic'))), not(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate'))))]",
                             "toolTip": "If 'Yes' is selected when also adding a subscription for connectivity, ARM will enable Azure Firewall as a DNS Proxy.",
                             "constraints": {
                                 "allowedValues": [
@@ -4605,7 +4818,7 @@
                                 {
                                     "name": "enableAzFwSecondary",
                                     "type": "Microsoft.Common.OptionsGroup",
-                                    "label": "Deploy Azure Firewall in your second region",
+                                    "label": "Deploy firewall in your second region",
                                     "defaultValue": "Yes (recommended)",
                                     "visible": "[or(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').enableHub, 'vwan'))]",
                                     "toolTip": "If 'Yes' is selected when also adding a subscription for connectivity, ARM will deploy Azure Firewall",
@@ -4623,6 +4836,39 @@
                                     }
                                 },
                                 {
+                                    "name": "subnetMaskForFgtSecondary",
+                                    "type": "Microsoft.Common.TextBox",
+                                    "label": "Address range for FortiGate subnets",
+                                    "toolTip": "Provide an address prefix in CIDR notation (/20 - /26) for the FortiGate of the secondary hub. Deployment mode, version, size and credentials are taken from the primary region.",
+                                    "defaultValue": "10.200.0.0/24",
+                                    "visible": "[and(equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes'), and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate')))]",
+                                    "constraints": {
+                                        "required": true,
+                                        "validations": [
+                                            {
+                                                "regex": "^(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)(?:/(2[0-6]))$",
+                                                "message": "Invalid CIDR range. The address prefix must be in the range [20,26]."
+                                            },
+                                            {
+                                                "isValid": "[if(greaterOrEquals(last(split(steps('connectivity').esNetworkSecondarySubSection.esAddressHubHSSecondary, '/')), 8), equals(last(take(split(first(split(steps('connectivity').esNetworkSecondarySubSection.esAddressHubHSSecondary, '/')), '.'), 1)), last(take(split(first(split(steps('connectivity').esNetworkSecondarySubSection.subnetMaskForFgtSecondary, '/')), '.'), 1))), true)]",
+                                                "message": "CIDR range not within virtual network CIDR range (first octet)."
+                                            },
+                                            {
+                                                "isValid": "[if(greaterOrEquals(last(split(steps('connectivity').esNetworkSecondarySubSection.esAddressHubHSSecondary, '/')), 16), equals(last(take(split(first(split(steps('connectivity').esNetworkSecondarySubSection.esAddressHubHSSecondary, '/')), '.'), 2)), last(take(split(first(split(steps('connectivity').esNetworkSecondarySubSection.subnetMaskForFgtSecondary, '/')), '.'), 2))), true)]",
+                                                "message": "CIDR range not within virtual network CIDR range (second octet)."
+                                            },
+                                            {
+                                                "isValid": "[if(greaterOrEquals(last(split(steps('connectivity').esNetworkSecondarySubSection.esAddressHubHSSecondary, '/')), 24), equals(last(take(split(first(split(steps('connectivity').esNetworkSecondarySubSection.esAddressHubHSSecondary, '/')), '.'), 3)), last(take(split(first(split(steps('connectivity').esNetworkSecondarySubSection.subnetMaskForFgtSecondary, '/')), '.'), 3))), true)]",
+                                                "message": "CIDR range not within virtual network CIDR range (third octet)."
+                                            },
+                                            {
+                                                "isValid": "[lessOrEquals(last(split(steps('connectivity').esNetworkSecondarySubSection.esAddressHubHSSecondary, '/')), last(split(steps('connectivity').esNetworkSecondarySubSection.subnetMaskForFgtSecondary, '/')))]",
+                                                "message": "CIDR range not within virtual network CIDR range (subnet mask)."
+                                            }
+                                        ]
+                                    }
+                                },
+                                {
                                     "name": "firewallSkuSecondary",
                                     "type": "Microsoft.Common.DropDown",
                                     "label": "Select Azure Firewall tier for your second region",
@@ -4631,7 +4877,7 @@
                                     "selectAll": false,
                                     "filter": false,
                                     "multiLine": true,
-                                    "visible": "[equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes')]",
+                                    "visible": "[and(equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes'), not(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate'))))]",
                                     "toolTip": "Select Azure Firewall tier",
                                     "constraints": {
                                         "allowedValues": [
@@ -4706,7 +4952,7 @@
                                     "label": "Subnet for Azure Firewall in your second region",
                                     "toolTip": "Provide address prefix in CIDR notation (e.g 10.200.0.0/24)",
                                     "defaultValue": "10.200.0.0/24",
-                                    "visible": "[and(equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes'), not(equals(steps('connectivity').enableHub, 'vwan')))]",
+                                    "visible": "[and(and(equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes'), not(equals(steps('connectivity').enableHub, 'vwan'))), not(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate'))))]",
                                     "constraints": {
                                         "required": true,
                                         "validations": [
@@ -4739,7 +4985,7 @@
                                     "label": "Subnet for Azure Firewall Mgmt in your second region",
                                     "toolTip": "Provide address prefix in CIDR notation (e.g 10.200.0.0/26)",
                                     "defaultValue": "10.200.2.0/24",
-                                    "visible": "[and(equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes'), not(equals(steps('connectivity').enableHub, 'vwan')))]",
+                                    "visible": "[and(and(equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes'), not(equals(steps('connectivity').enableHub, 'vwan'))), not(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate'))))]",
                                     "constraints": {
                                         "required": true,
                                         "validations": [
@@ -4772,7 +5018,7 @@
                                     "label": "Azure Firewall name in your secondary region",
                                     "toolTip": "Name for the secondary Azure Firewall",
                                     "defaultValue": "afw-alz-prod-secondary",
-                                    "visible": "[and(equals(steps('core').namingConvention, 'custom'), equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes'))]",
+                                    "visible": "[and(equals(steps('core').namingConvention, 'custom'), equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes'), not(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate'))))]",
                                     "constraints": {
                                         "regex": "^[a-zA-Z0-9][a-zA-Z0-9-_.]{0,78}[a-zA-Z0-9_]$",
                                         "validationMessage": "Azure Firewall name must be 2-80 characters long and can contain alphanumeric characters, hyphens, underscores, and periods."
@@ -4784,7 +5030,7 @@
                                     "label": "Azure Firewall Policy name in your secondary region",
                                     "toolTip": "Name for the secondary Azure Firewall Policy",
                                     "defaultValue": "afwp-alz-prod-secondary",
-                                    "visible": "[and(equals(steps('core').namingConvention, 'custom'), equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes'))]",
+                                    "visible": "[and(equals(steps('core').namingConvention, 'custom'), equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes'), not(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate'))))]",
                                     "constraints": {
                                         "regex": "^[a-zA-Z0-9][a-zA-Z0-9-_.]{0,78}[a-zA-Z0-9_]$",
                                         "validationMessage": "Azure Firewall Policy name must be 2-80 characters long and can contain alphanumeric characters, hyphens, underscores, and periods."
@@ -4795,7 +5041,7 @@
                                     "type": "Microsoft.Common.OptionsGroup",
                                     "label": "Enable Azure Firewall as a DNS proxy in your second region",
                                     "defaultValue": "No",
-                                    "visible": "[and(equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes'), not(equals(steps('connectivity').esNetworkSecondarySubSection.firewallSkuSecondary, 'Basic')))]",
+                                    "visible": "[and(and(equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes'), not(equals(steps('connectivity').esNetworkSecondarySubSection.firewallSkuSecondary, 'Basic'))), not(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate'))))]",
                                     "toolTip": "If 'Yes' is selected when also adding a subscription for connectivity, ARM will enable Azure Firewall as a DNS Proxy.",
                                     "constraints": {
                                         "allowedValues": [
@@ -11004,7 +11250,15 @@
                 "enableSidecarVnetSecondary": "[steps('connectivity').esNetworkSecondarySubSection.enableSidecarVnetSecondary]",
                 "subnetMaskForSidecarSecondary": "[steps('connectivity').esNetworkSecondarySubSection.subnetMaskForSidecarSecondary]",
                 "enableAzFw": "[steps('connectivity').enableAzFw]",
-                "enableAzFwDnsProxy": "[if(equals(steps('connectivity').firewallSku, 'Basic'), 'No', steps('connectivity').enableAzFwDnsProxy)]",
+                "enableAzFwDnsProxy": "[if(or(equals(steps('connectivity').firewallSku, 'Basic'), and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate'))), 'No', steps('connectivity').enableAzFwDnsProxy)]",
+                "firewallType": "[if(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate')), 'FortiGate', 'AzureFirewall')]",
+                "fortiGateDeploymentMode": "[if(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate')), steps('connectivity').fortiGateDeploymentMode, 'ActivePassive')]",
+                "fortiGateImagePlan": "[if(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate')), steps('connectivity').fortiGateImagePlan, 'fortinet_fg-vm_payg_74_g2')]",
+                "fortiGateVmSize": "[if(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate')), steps('connectivity').fortiGateVmSize, 'Standard_DS3_v2')]",
+                "fortiGateAdminUsername": "[if(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate')), steps('connectivity').fortiGateAdminUsername, 'fgtadmin')]",
+                "fortiGateAdminPassword": "[if(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate')), steps('connectivity').fortiGateAdminPassword, '')]",
+                "fortiGateMgmtSourceAddressPrefix": "[if(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate')), steps('connectivity').fortiGateMgmtSourceAddressPrefix, 'VirtualNetwork')]",
+                "subnetMaskForFgt": "[if(and(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate')), equals(steps('connectivity').enableAzFw, 'Yes')), steps('connectivity').subnetMaskForFgt, '')]",
                 "firewallSku": "[steps('connectivity').firewallSku]",
                 "firewallZones": "[steps('connectivity').firewallZones]",
                 "subnetMaskForAzFw": "[steps('connectivity').subnetMaskForAzFw]",
@@ -11033,7 +11287,8 @@
                 "enableSecondaryRegion": "[steps('core').deploySecondaryRegion]",
                 "enableHubSecondary": "[steps('connectivity').enableHub]",
                 "enableAzFwSecondary": "[steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary]",
-                "enableAzFwDnsProxySecondary": "[if(equals(steps('connectivity').esNetworkSecondarySubSection.firewallSkuSecondary, 'Basic'), 'No', steps('connectivity').esNetworkSecondarySubSection.enableAzFwDnsProxySecondary)]",
+                "enableAzFwDnsProxySecondary": "[if(or(equals(steps('connectivity').esNetworkSecondarySubSection.firewallSkuSecondary, 'Basic'), and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate'))), 'No', steps('connectivity').esNetworkSecondarySubSection.enableAzFwDnsProxySecondary)]",
+                "subnetMaskForFgtSecondary": "[if(and(and(equals(steps('connectivity').enableHub, 'vhub'), equals(steps('connectivity').firewallType, 'FortiGate')), equals(steps('connectivity').esNetworkSecondarySubSection.enableAzFwSecondary, 'Yes')), steps('connectivity').esNetworkSecondarySubSection.subnetMaskForFgtSecondary, '')]",
                 "firewallSkuSecondary": "[steps('connectivity').esNetworkSecondarySubSection.firewallSkuSecondary]",
                 "firewallZonesSecondary": "[steps('connectivity').esNetworkSecondarySubSection.firewallZonesSecondary]",
                 "subnetMaskForAzFwSecondary": "[steps('connectivity').esNetworkSecondarySubSection.subnetMaskForAzFwSecondary]",
